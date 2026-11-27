@@ -144,7 +144,8 @@ export_fn ag_count_byte
 %define L_LS    rbp - 96            ; line start
 %define L_LE    rbp - 104           ; line end (index of newline or len)
 
-%define L_ANCHOR rbp - 112
+%define L_ANCHOR  rbp - 112
+%define L_ANCHOR2 rbp - 120
 
 export_fn ag_scan
     push    rbp
@@ -154,7 +155,7 @@ export_fn ag_scan
     push    r13
     push    r14
     push    r15
-    sub     rsp, 72
+    sub     rsp, 88
     mov     rbx, rdi                ; buf
     mov     r12, rsi                ; len
     mov     r13, rdx                ; pat
@@ -168,6 +169,7 @@ export_fn ag_scan
     mov     [L_LNO], rax
     mov     [L_POS], rax
     mov     qword [L_ANCHOR], -1
+    mov     qword [L_ANCHOR2], -1
     xor     r15d, r15d             ; search cursor (always a line start)
 
     test    r14, r14
@@ -189,7 +191,7 @@ export_fn ag_scan
     mov     rcx, r14
     test    dword [L_FLG], FLAG_SCALAR
     jnz     .scalar
-    lea     r8, [L_ANCHOR]
+    lea     r8, [L_ANCHOR2]
     call    ag_find_sse2
     jmp     .found
 .scalar:
@@ -276,7 +278,7 @@ export_fn ag_scan
 .error:
     mov     rax, -1
 .out:
-    add     rsp, 72
+    add     rsp, 88
     pop     r15
     pop     r14
     pop     r13
