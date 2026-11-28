@@ -1,0 +1,14 @@
+# Dataset<TAB>Pattern<TAB>Rounds
+small.log	ERROR	11
+medium.log	ERROR	7
+large_sparse.log	ERROR	7
+large_dense.log	ERROR	5
+large_nomatch.log	ERROR	5
+large_longmatch.log	and then some	7
+extended/pattern_01.log	Q	5
+extended/pattern_02.log	QQ	5
+extended/pattern_04.log	QQQQ	5
+extended/pattern_08.log	QQQQQQQQ	5
+extended/pattern_16.log	QQQQQQQQQQQQQQQQ	5
+extended/pattern_32.log	QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ	5
+extended/pattern_64.log	QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ	5

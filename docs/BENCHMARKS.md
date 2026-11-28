@@ -13,57 +13,116 @@ count. `benchmarks/generate_data.sh` creates the inputs deterministically
 | CPU | Intel Core i3-1115G4 @ 3.00 GHz |
 | Architecture | x86-64 |
 | SIMD | SSE2 |
-| OS | Linux |
+| OS | Arch Linux |
 | Build | `make` (no extra flags) |
+| Memory | 8 GB RAM |
+| ripgrep | 15.2.0 |
+| Benchmark tool | hyperfine 2.0.0 |
 
-## GNU grep comparison
+## asmgrep vs ripgrep vs GNU grep
 
 ### Method
 
 - Inputs: synthetic request-log lines (about 60 bytes each).
-  `small` = 1 MB, `medium` = 32 MB, `large_*` = `SIZE_MB` (256 by default).
-  `sparse` has `ERROR` on one line in 1000, `dense` on every second line,
-  `nomatch` never.
-- hyperfine options: `-N` (no shell), `--warmup 3`, `--runs 10`,
+  `small` = 1 MB, `medium` = 32 MB, and `large_*` = 256 MB.
+- `sparse` has `ERROR` on one line in 1000, `dense` has matches on every
+  second line, and `nomatch` contains no `ERROR` matches.
+- The long-pattern no-match workload searches for
+  `request handled in 1000 ms and then some`.
+- All comparisons use fixed-string matching:
+  - asmgrep: default search mode.
+  - ripgrep: `rg -F --color never`.
+  - GNU grep: `grep -F`.
+- hyperfine options: `-N` (no shell), `--warmup 5`, `--runs 100`,
   `--output=pipe`.
-- Output goes to a pipe, not `/dev/null`: GNU grep stops at the first match
-  when its stdout is `/dev/null`, which makes match-heavy timings
+- Output goes to a pipe, not `/dev/null`: GNU grep can stop after the
+  first match when stdout is `/dev/null`, making match-heavy timings
   meaningless.
-- The page cache was warm; files were read from RAM. Cold-cache behavior
-  was not measured. Memory consumption was not measured.
+- The machine was restarted before this benchmark. Warmup runs were
+  performed before measurement. These are warm-cache measurements;
+  cold-cache behavior was not tested.
+- Each of the 8 workloads was tested with all 3 programs, with 100
+  measured runs per program.
+- Total: **2,400 measured executions**, plus 120 warmup executions
+  (5 warmups × 3 programs × 8 workloads), for **2,520 executions**.
+- Statistics below are arithmetic mean ± standard deviation (σ).
+  The raw hyperfine JSON results are retained separately.
 
-### Results (mean ± σ, 10 runs)
+### Results (mean ± σ, 100 runs)
 
-| Case | asmgrep | grep -F | grep |
+| Workload | asmgrep | ripgrep | grep -F |
 |---|---:|---:|---:|
-| small (1 MB), sparse | 0.21 ms ± 0.03 | 1.3 ms ± 0.2 | 1.2 ms ± 0.2 |
-| medium (32 MB), sparse | 6.1 ms ± 1.2 | 4.9 ms ± 0.5 | 4.1 ms ± 0.3 |
-| large (256 MB), sparse | 49.7 ms ± 1.2 | 44.6 ms ± 0.9 | 47.7 ms ± 3.6 |
-| large, dense | 100.3 ms ± 3.1 | 356.1 ms ± 56.3 | 327.4 ms ± 27.2 |
-| large, no match | 55.9 ms ± 6.5 | 45.1 ms ± 1.5 | 47.7 ms ± 2.1 |
-| large, 40-byte pattern, no match | 117.5 ms ± 21.7 | 110.6 ms ± 3.9 | 108.2 ms ± 1.5 |
-| large, sparse, `-c` | 50.9 ms ± 2.6 | 50.0 ms ± 4.5 | 47.4 ms ± 2.1 |
-| large, sparse, `-n` | 66.6 ms ± 8.4 | 81.3 ms ± 3.8 | 78.6 ms ± 4.9 |
+| small (1 MB), sparse | 0.339 ms ± 0.177 | 1.218 ms ± 0.059 | 0.452 ms ± 0.042 |
+| medium (32 MB), sparse | 3.419 ms ± 0.081 | 4.747 ms ± 0.149 | 4.327 ms ± 0.029 |
+| large (256 MB), sparse | 29.353 ms ± 0.249 | 31.298 ms ± 0.303 | 31.536 ms ± 0.170 |
+| large (256 MB), dense | 78.355 ms ± 3.821 | 194.871 ms ± 13.059 | 260.751 ms ± 12.918 |
+| large (256 MB), no match | 27.055 ms ± 0.387 | 27.800 ms ± 0.273 | 28.419 ms ± 0.113 |
+| large, long-pattern no match | 37.003 ms ± 0.864 | 35.452 ms ± 0.416 | 73.180 ms ± 0.714 |
+| large (256 MB), sparse, `-c` | 31.789 ms ± 0.552 | 33.659 ms ± 0.274 | 32.270 ms ± 0.195 |
+| large (256 MB), sparse, `-n` | 40.897 ms ± 0.232 | 42.961 ms ± 0.296 | 59.437 ms ± 0.307 |
 
-The "40-byte pattern" row uses the text
-`request handled in 1000 ms and then some` against the no-match file.
+### Speed comparison against ripgrep
+
+| Workload | asmgrep speed relative to ripgrep |
+|---|---:|
+| 1 MB sparse | 3.59x faster |
+| 32 MB sparse | 1.39x faster |
+| 256 MB sparse | 1.07x faster |
+| 256 MB dense | 2.49x faster |
+| 256 MB no match | 1.03x faster |
+| 256 MB long-pattern no match | 0.96x (ripgrep is about 1.04x faster) |
+| 256 MB sparse, `-c` | 1.06x faster |
+| 256 MB sparse, `-n` | 1.05x faster |
+
+asmgrep was faster in **7 of the 8 workloads**. ripgrep was slightly
+faster on the long-pattern no-match workload.
+
+### Memory usage
+
+Peak resident memory reported by hyperfine:
+
+| Workload | asmgrep | ripgrep | GNU grep |
+|---|---:|---:|---:|
+| 1 MB sparse | 3.4 MiB | 6.8 MiB | 3.7 MiB |
+| 32 MB sparse | 32.0 MiB | 37.8 MiB | 3.8 MiB |
+| 256 MB sparse | 256.0 MiB | 261.8 MiB | 3.7 MiB |
+| 256 MB dense | 256.0 MiB | 261.8 MiB | 3.7 MiB |
+| 256 MB no match | 256.0 MiB | 261.8 MiB | 3.6 MiB |
+
+asmgrep and ripgrep use memory proportional to the mapped/read file size
+in these tests. GNU grep uses substantially less resident memory because
+it streams the input instead of mapping the entire file.
 
 ### Reading the numbers
 
-- asmgrep is faster on the tiny file mostly because it is a static binary
-  with no dynamic-loading or locale start-up cost.
-- On sparse and no-match inputs asmgrep is roughly level with, or a little
-  slower than, GNU grep. GNU grep spends much of its time reading the file;
-  its matcher is more efficient per byte on these workloads.
-- asmgrep is clearly ahead when many lines match, where its line handling
-  and output path dominate, and with `-n`.
-- asmgrep does not outperform GNU grep in every case. These results should
-  not be generalized to other data or machines. Multi-gigabyte files were
-  not benchmarked.
+- asmgrep is substantially faster on the dense 256 MB workload, averaging
+  78.355 ms against ripgrep's 194.871 ms.
+- On large sparse inputs, asmgrep is approximately 6% faster than ripgrep.
+- On no-match inputs, the difference is small.
+- The long-pattern no-match workload remains a weakness: ripgrep is
+  slightly faster.
+- Count and line-number output are both faster in asmgrep in this test.
+- The small-file result has higher asmgrep timing variance than the
+  larger-file results, so its 3.59x speed advantage should be interpreted
+  with that variability in mind.
+- GNU grep has a significant memory-usage advantage on large files.
+- These results describe fixed-string, single-file workloads on one
+  machine. They do not establish an overall performance advantage in
+  recursive directory traversal, parallel multi-file searching, regex
+  searching, cold-cache workloads, or other machines.
+
+### Raw results
+
+The 100-run hyperfine JSON files from this run were saved at:
+
+`/tmp/asmgrep-ripgrep-100x-20261129-eoNgCi`
+
+This directory contains the individual measurements for all 8 workloads
+and all 3 programs.
 
 ## Adaptive anchor optimization
 
-`bench_search_optimization.py` compares three implementations:
+`benchmarks/experiments/bench_search_optimization.py` compares three implementations:
 
 - **Original:** the implementation before adaptive anchor selection.
 - **Adaptive:** adaptive anchor selection performed for each search.

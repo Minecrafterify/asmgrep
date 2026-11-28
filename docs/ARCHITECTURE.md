@@ -11,7 +11,10 @@ The CLI binary statically links the assembly core. The shared library dynamicall
 
 The C++, Python and Java interfaces all make use of the shared C library. Java makes use of a JNI interface.
 
-In all cases, `ag_scan` is called, and one of the substring-search algorithms will be used.
+The normal search path uses `ag_scan`, which searches for matching lines.
+The CLI's context-output path uses `ag_scan_lines`, which visits every line
+and reports whether it matched so the output callback can maintain before-
+and after-context ranges. Both paths use the same substring-search engine.
 
 ## Implementations
 
@@ -19,31 +22,31 @@ In all cases, `ag_scan` is called, and one of the substring-search algorithms wi
 
 | File | Responsibility |
 |---|---|
-| `core/src/search_scalar.asm` | `ag_find_scalar` — reference substring-search implementation |
-| `core/src/search_sse2.asm` | `ag_find_sse2` — uses adaptive anchoring and SSE2 scanning of candidate substrings. Verifies substrings. |
-| `core/src/lines.asm` | `ag_memchr`, `ag_memrchr`, `ag_count_byte`, `ag_scan` |
+| `engine/src/search_scalar.asm` | `ag_find_scalar` — reference substring-search implementation |
+| `engine/src/search_sse2.asm` | `ag_find_sse2` — uses adaptive anchoring and SSE2 scanning of candidate substrings. Verifies substrings. |
+| `engine/src/lines.asm` | `ag_memchr`, `ag_memrchr`, `ag_count_byte`, `ag_scan`, `ag_scan_lines` |
 
 ### File and Memory Access Functions
 
 | File | Responsibility |
 |---|---|
-| `core/src/file.asm` | `openat` and `fstat`, with checks to verify if the file is a regular file |
-| `core/src/mmap.asm` | Mapping and unmapping files — `ag_map_file` / `ag_unmap` |
-| `core/src/utils.asm` | String length utility, error messages, decimal conversion, and anonymous memory allocation |
+| `engine/src/file.asm` | `openat` and `fstat`, with checks to verify if the file is a regular file |
+| `engine/src/mmap.asm` | Mapping and unmapping files — `ag_map_file` / `ag_unmap` |
+| `engine/src/utils.asm` | String length utility, error messages, decimal conversion, and anonymous memory allocation |
 
 ### Shared Library Interface
 
 | File | Responsibility |
 |---|---|
-| `core/src/api.asm` | Provides the interface to the `asmgrep_` functions, and creates native results |
-| `core/include/internal.inc` | Contains system call values, constants, and macros for internal symbols |
+| `engine/src/api.asm` | Provides the interface to the `asmgrep_` functions, and creates native results |
+| `engine/include/internal.inc` | Contains system call values, constants, and macros for internal symbols |
 
 ### CLI Specific
 
 | File | Responsibility |
 |---|---|
 | `cli/args.asm` | Parsing command-line arguments |
-| `cli/output.asm` | Writing to standard output. A 64 KiB buffer is used. Callbacks for each matching line |
+| `cli/output.asm` | Writing to standard output using a 64 KiB buffer; matching-line and context-output callbacks |
 | `cli/main.asm` | Entry point, control flow and exit-code handling |
 
 Output functionality is separated into `cli/` since it is not required in the shared library.
@@ -54,7 +57,7 @@ Output functionality is separated into `cli/` since it is not required in the sh
 
 Linux system calls are used for all file and I/O operations.
 
-Symbols are not exported within the library. Only nine `asmgrep_` functions are exported. This is enforced in `core/libasmgrep.map`.
+Symbols are not exported within the library. Only nine `asmgrep_` functions are exported. This is enforced in `engine/libasmgrep.map`.
 
 The library uses:
 
