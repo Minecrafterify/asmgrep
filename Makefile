@@ -21,15 +21,15 @@ BUILD     := build
 OBJDIR    := $(BUILD)/obj
 INSTALL   ?= install
 
-NASMFLAGS := -f elf64 -Icore/include/ -Wall
+NASMFLAGS := -f elf64 -Iengine/include/ -Wall
 ifdef DEBUG
 NASMFLAGS += -g -F dwarf
 endif
 
-CORE_SRC  := search_scalar search_sse2 lines mmap file utils
-CORE_OBJ  := $(addprefix $(OBJDIR)/core/,$(addsuffix .o,$(CORE_SRC)))
-LIB_OBJ   := $(CORE_OBJ) $(OBJDIR)/core/api.o
-CLI_OBJ := $(CORE_OBJ) $(OBJDIR)/cli/main.o $(OBJDIR)/cli/args.o $(OBJDIR)/cli/output.o $(OBJDIR)/cli/traverse.o
+ENGINE_SRC  := cpu_detect dispatch search_scalar search_sse2 lines mmap file utils
+ENGINE_OBJ  := $(addprefix $(OBJDIR)/engine/,$(addsuffix .o,$(ENGINE_SRC)))
+LIB_OBJ   := $(ENGINE_OBJ) $(OBJDIR)/engine/api.o
+CLI_OBJ := $(ENGINE_OBJ) $(OBJDIR)/cli/main.o $(OBJDIR)/cli/args.o $(OBJDIR)/cli/output.o $(OBJDIR)/cli/traverse.o
 
 CLI       := $(BUILD)/asmgrep
 LIBFILE   := $(BUILD)/libasmgrep.so.$(VERSION)
@@ -56,20 +56,20 @@ check-tools:
 cli: check-tools $(CLI)
 library: check-tools $(LIBFILE) $(BUILD)/libasmgrep.so $(BUILD)/$(LIBSONAME)
 
-$(OBJDIR)/core/%.o: core/src/%.asm core/include/internal.inc
+$(OBJDIR)/engine/%.o: engine/src/%.asm engine/include/internal.inc
 	@mkdir -p $(dir $@)
 	$(NASM) $(NASMFLAGS) $< -o $@
 
-$(OBJDIR)/cli/%.o: cli/%.asm core/include/internal.inc
+$(OBJDIR)/cli/%.o: cli/%.asm engine/include/internal.inc
 	@mkdir -p $(dir $@)
 	$(NASM) $(NASMFLAGS) $< -o $@
 
 $(CLI): $(CLI_OBJ)
 	$(LD) -z noexecstack -z relro -z now -o $@ $^
 
-$(LIBFILE): $(LIB_OBJ) core/libasmgrep.map
+$(LIBFILE): $(LIB_OBJ) engine/libasmgrep.map
 	$(LD) -shared -z noexecstack -z relro -z now -soname $(LIBSONAME) \
-		--version-script=core/libasmgrep.map -o $@ $(LIB_OBJ)
+		--version-script=engine/libasmgrep.map -o $@ $(LIB_OBJ)
 
 $(BUILD)/$(LIBSONAME): $(LIBFILE)
 	ln -sf $(notdir $<) $@
