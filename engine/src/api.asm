@@ -34,6 +34,8 @@ default rel
 bits 64
 
 extern ag_scan
+extern ag_cpu_detect
+extern ag_dispatch_plan
 extern ag_map_file
 extern ag_unmap
 extern ag_strlen
@@ -93,7 +95,9 @@ fill_cb:
 %define S_BASE      96
 %define S_TOTAL     104
 %define S_AOFF      112
-%define S_FRAME     120
+%define S_PLAN     120
+%define S_CAPS     152
+%define S_FRAME    168
 
 search_common:
     push    rbp
@@ -121,6 +125,23 @@ search_common:
     test    r12, r12
     jnz     .inval
 .args_ok:
+    ; Detect CPU/OS capabilities once for this API invocation.
+    lea     rdi, [rsp + S_CAPS]
+    call    ag_cpu_detect
+    test    eax, eax
+    jnz     .inval
+
+    ; Build one immutable plan for both scan passes.
+    lea     rdi, [rsp + S_PLAN]
+    mov     rsi, [rsp + S_CAPS]
+    mov     rdx, r13
+    mov     rcx, r14
+    mov     r8, r12
+    mov     r9d, r15d
+    call    ag_dispatch_plan
+    test    eax, eax
+    jnz     .inval
+
     xor     eax, eax
     mov     [rsp + S_CTX1], rax
     mov     [rsp + S_CTX1 + 8], rax
@@ -132,6 +153,8 @@ search_common:
     mov     rcx, r14
     lea     r8, [count_cb]
     lea     r9, [rsp + S_CTX1]
+    lea     rax, [rsp + S_PLAN]
+    mov     [rsp + 8], rax       ; shared immutable execution plan
     call    ag_scan
     cmp     rax, -1
     je      .inval                  ; pattern containing a newline
@@ -184,6 +207,8 @@ search_common:
     mov     rcx, r14
     lea     r8, [fill_cb]
     lea     r9, [rsp + S_CTX2]
+    lea     rax, [rsp + S_PLAN]
+    mov     [rsp + 8], rax       ; shared immutable execution plan
     call    ag_scan
     cmp     rax, -1
     je      .changed

@@ -47,6 +47,29 @@
 %define DT_REG          8
 %define DT_LNK          10
 
+; CPU capability bits
+%define CAP_SCALAR       (1 << 0)
+%define CAP_SSE2         (1 << 1)
+%define CAP_AVX          (1 << 2)
+%define CAP_AVX2         (1 << 3)
+%define CAP_AVX512F      (1 << 4)
+%define CAP_AVX512BW     (1 << 5)
+%define CAP_AVX512VL     (1 << 6)
+%define CAP_POPCNT       (1 << 7)
+%define CAP_BMI1         (1 << 8)
+%define CAP_BMI2         (1 << 9)
+
+; Immutable execution plan
+%define PLAN_SEARCH_FN       0
+%define PLAN_HIGHLIGHT_FN    8
+%define PLAN_FLAGS           16
+%define PLAN_RESERVED        24
+%define PLAN_SIZE            32
+
+; Selected execution strategy
+%define PLAN_USE_SCALAR      1
+%define PLAN_USE_SSE2        2
+
 %macro export_fn 1
     global %1:function hidden
 %1:

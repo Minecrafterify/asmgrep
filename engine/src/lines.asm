@@ -146,6 +146,7 @@ export_fn ag_count_byte
 
 %define L_ANCHOR  rbp - 112
 %define L_ANCHOR2 rbp - 120
+%define L_PLAN    rbp - 128
 
 export_fn ag_scan
     push    rbp
@@ -164,6 +165,8 @@ export_fn ag_scan
     mov     [L_CTX], r9
     mov     eax, [rbp + 16]
     mov     [L_FLG], rax
+    mov     rax, [rbp + 24]       ; optional immutable execution plan
+    mov     [L_PLAN], rax
     xor     eax, eax
     mov     [L_CNT], rax
     mov     [L_LNO], rax
@@ -189,6 +192,18 @@ export_fn ag_scan
     sub     rsi, r15
     mov     rdx, r13
     mov     rcx, r14
+    ; Use the immutable plan when supplied.
+    mov     rax, [L_PLAN]
+    test    rax, rax
+    jz      .legacy_dispatch
+
+    mov     rax, [rax + PLAN_SEARCH_FN]
+    lea     r8, [L_ANCHOR2]
+    call    rax
+    jmp     .found
+
+    ; Transitional compatibility for callers without a plan.
+.legacy_dispatch:
     test    dword [L_FLG], FLAG_SCALAR
     jnz     .scalar
     lea     r8, [L_ANCHOR2]
@@ -201,6 +216,10 @@ export_fn ag_scan
     je      .done
     add     rax, r15                ; absolute match offset
     mov     r10, rax
+
+    ; Count-only scans do not need the matching line's start.
+    cmp     qword [L_CB], 0
+    je      .line_end
 
     ; line start: last newline in [cursor, match), else the cursor
     lea     rdi, [rbx + r15]
@@ -221,6 +240,7 @@ export_fn ag_scan
 .ls_set:
     mov     [L_LS], rax
 
+.line_end:
     ; line end: first newline at or after the match, else len
     lea     rdi, [rbx + r10]
     mov     rsi, r12
