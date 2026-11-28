@@ -67,13 +67,13 @@ echo "== Python API =="
 
 # Differential tests
 echo "== Differential: randomized =="
-"$PYTHON" "$ROOT/tests/differential/test_randomized.py"
+"$PYTHON" "$ROOT/tests/engine/test_randomized.py"
 
 echo "== Differential: SIMD boundaries =="
-"$PYTHON" "$ROOT/tests/differential/test_boundaries.py"
+"$PYTHON" "$ROOT/tests/engine/test_boundaries.py"
 
 echo "== Differential: adversarial =="
-"$PYTHON" "$ROOT/tests/differential/test_adversarial.py"
+"$PYTHON" "$ROOT/tests/engine/test_adversarial.py"
 
 # Java binding tests
 echo "== Java =="
