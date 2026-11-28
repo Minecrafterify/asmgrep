@@ -10,6 +10,8 @@ bits 64
 extern ag_map_file
 extern ag_unmap
 extern ag_scan
+extern ag_scan_lines
+extern ag_dispatch_plan
 extern ag_strlen
 extern ag_strerror
 extern ag_utoa
@@ -17,6 +19,7 @@ extern ag_utoa
 extern cli_put
 extern cli_flush
 extern cli_line_cb
+extern cli_context_line_cb
 extern cli_write_all
 
 %define OPT_FLAGS           0
@@ -29,6 +32,18 @@ extern cli_write_all
 %define CTX_COLOR           16
 %define CTX_FILENAME        24
 %define CTX_FILENAMELEN     32
+%define CTX_PLAN            40
+%define CTX_CAPS            48
+%define CTX_RING            56
+%define CTX_RING_CAP        64
+%define CTX_RING_HEAD       72
+%define CTX_RING_COUNT      80
+%define CTX_PENDING_AFTER   88
+%define CTX_LAST_PRINTED    96
+%define CTX_BEFORE          104
+%define CTX_AFTER           112
+%define CTX_SHOW_LINENO     120
+%define CTX_GROUP_EMITTED   128
 
 ; Main traversal frame
 %define T_MAP               0
@@ -118,6 +133,34 @@ cli_traverse:
     or      qword [rsp + T_FLAGS], FLAG_SCALAR
 
 .flags_ready:
+    ; Allocate B line descriptors for before-context.
+    ; Each descriptor is { pointer, length, line number }.
+    mov     rax, [r13 + CTX_BEFORE]
+    mov     [r13 + CTX_RING_CAP], rax
+    test    rax, rax
+    jz      .context_alloc_done
+
+    lea     rsi, [rax + rax * 2]
+    shl     rsi, 3                  ; B * 24 bytes
+    xor     edi, edi
+    mov     edx, PROT_READ | PROT_WRITE
+    mov     r10d, MAP_PRIVATE | MAP_ANONYMOUS
+    mov     r8, -1
+    xor     r9d, r9d
+    mov     eax, SYS_mmap
+    syscall
+
+    test    rax, rax
+    js      .context_alloc_failed
+
+    mov     [r13 + CTX_RING], rax
+    jmp     .context_alloc_done
+
+.context_alloc_failed:
+    mov     qword [rsp + T_STATUS], 2
+    jmp     .finished
+
+.context_alloc_done:
     cmp     r15, 1
     ja      .operand_loop
 
@@ -208,13 +251,64 @@ cli_traverse:
     xor     r8d, r8d
 
 .scan:
-    mov     r9, r13
-
     sub     rsp, 16
+
+    ; Preserve finalized scan flags in the outgoing stack area.
     mov     rax, [rsp + 16 + T_FLAGS]
     mov     [rsp], rax
 
+    ; Build this file's immutable execution plan.
+    lea     rdi, [rsp + 16 + T_SCRATCH]
+    mov     rsi, [r13 + CTX_CAPS]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    mov     r8, [rsp + 16 + T_MAP + 8]
+    mov     r9d, [rsp]
+    call    ag_dispatch_plan
+
+    ; The callback and scanner use the same plan.
+    lea     rax, [rsp + 16 + T_SCRATCH]
+    mov     [r13 + CTX_PLAN], rax
+
+    ; Reload ag_scan arguments after the dispatcher call.
+    mov     rdi, [rsp + 16 + T_MAP]
+    mov     rsi, [rsp + 16 + T_MAP + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+
+    test    qword [r12 + OPT_FLAGS], 2
+    jnz     .direct_scan_count_only
+
+    test    qword [r12 + OPT_FLAGS], 512
+    jnz     .direct_scan_context
+
+    lea     r8, [cli_line_cb]
+    jmp     .direct_scan_callback_ready
+
+.direct_scan_context:
+    ; Reset all per-file context state.
+    mov     qword [r13 + CTX_RING_HEAD], 0
+    mov     qword [r13 + CTX_RING_COUNT], 0
+    mov     qword [r13 + CTX_PENDING_AFTER], 0
+    mov     qword [r13 + CTX_LAST_PRINTED], 0
+
+    lea     r8, [cli_context_line_cb]
+    mov     r9, r13
+    lea     rax, [rsp + 16 + T_SCRATCH]
+    mov     [rsp + 8], rax
+    call    ag_scan_lines
+    jmp     .direct_scan_done
+
+.direct_scan_count_only:
+    xor     r8d, r8d
+
+.direct_scan_callback_ready:
+    mov     r9, r13
+    lea     rax, [rsp + 16 + T_SCRATCH]
+    mov     [rsp + 8], rax
     call    ag_scan
+
+.direct_scan_done:
 
     add     rsp, 16
 
@@ -321,6 +415,25 @@ cli_traverse:
     jmp     .operand_loop
 
 .finished:
+    ; Release the per-traversal before-context ring.
+    mov     rdi, [r13 + CTX_RING]
+    test    rdi, rdi
+    jz      .flush_output
+
+    mov     rsi, [r13 + CTX_RING_CAP]
+    lea     rsi, [rsi + rsi * 2]
+    shl     rsi, 3
+    mov     eax, SYS_munmap
+    syscall
+
+    test    rax, rax
+    jns     .ring_released
+    mov     qword [rsp + T_STATUS], 2
+
+.ring_released:
+    mov     qword [r13 + CTX_RING], 0
+
+.flush_output:
     call    cli_flush
 
     test    rax, rax
@@ -680,7 +793,58 @@ cli_walk_dir:
     or      qword [rsp], FLAG_SCALAR
 
 .file_scan_call:
+    ; Build this file's immutable execution plan.
+    lea     rdi, [rsp + 16 + W_SCRATCH]
+    mov     rsi, [r13 + CTX_CAPS]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    mov     r8, [rsp + 16 + W_MAP + 8]
+    mov     r9d, [rsp]
+    call    ag_dispatch_plan
+
+    ; Publish the same plan to the line callback.
+    lea     rax, [rsp + 16 + W_SCRATCH]
+    mov     [r13 + CTX_PLAN], rax
+
+    ; Reload ag_scan arguments after the dispatcher call.
+    mov     rdi, [rsp + 16 + W_MAP]
+    mov     rsi, [rsp + 16 + W_MAP + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+
+    test    qword [r12 + OPT_FLAGS], 2
+    jnz     .recursive_scan_count_only
+
+    test    qword [r12 + OPT_FLAGS], 512
+    jnz     .recursive_scan_context
+
+    lea     r8, [cli_line_cb]
+    jmp     .recursive_scan_callback_ready
+
+.recursive_scan_context:
+    ; Reset all per-file context state.
+    mov     qword [r13 + CTX_RING_HEAD], 0
+    mov     qword [r13 + CTX_RING_COUNT], 0
+    mov     qword [r13 + CTX_PENDING_AFTER], 0
+    mov     qword [r13 + CTX_LAST_PRINTED], 0
+
+    lea     r8, [cli_context_line_cb]
+    mov     r9, r13
+    lea     rax, [rsp + 16 + W_SCRATCH]
+    mov     [rsp + 8], rax
+    call    ag_scan_lines
+    jmp     .recursive_scan_done
+
+.recursive_scan_count_only:
+    xor     r8d, r8d
+
+.recursive_scan_callback_ready:
+    mov     r9, r13
+    lea     rax, [rsp + 16 + W_SCRATCH]
+    mov     [rsp + 8], rax
     call    ag_scan
+
+.recursive_scan_done:
     add     rsp, 16
 
     mov     [rsp + W_COUNT], rax
