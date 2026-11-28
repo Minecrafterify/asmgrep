@@ -307,4 +307,155 @@ export_fn ag_scan
     pop     rbp
     ret
 
+
+; ------------------------------------------------------------
+; ag_scan_lines(buf, len, pat, pat_len, cb, ctx, flags, plan)
+;
+; Visits every logical line, not just matching lines.
+; Callback:
+;   int cb(ctx, line_number, line_ptr, line_len, matched)
+; The fifth argument (matched) is passed in r8.
+; Returns matching-line count, or -1 on callback/pattern error.
+; ------------------------------------------------------------
+
+%define N_CB       rbp - 48
+%define N_CTX      rbp - 56
+%define N_FLAGS    rbp - 64
+%define N_COUNT    rbp - 72
+%define N_POS      rbp - 80
+%define N_END      rbp - 88
+%define N_LINENO   rbp - 96
+%define N_MATCH    rbp - 104
+%define N_ANCHOR2  rbp - 112
+%define N_PLAN     rbp - 120
+
+export_fn ag_scan_lines
+    push    rbp
+    mov     rbp, rsp
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 88
+
+    mov     rbx, rdi                ; buffer
+    mov     r12, rsi                ; buffer length
+    mov     r13, rdx                ; pattern
+    mov     r14, rcx                ; pattern length
+    mov     [N_CB], r8
+    mov     [N_CTX], r9
+    mov     rax, [rbp + 16]
+    mov     [N_FLAGS], rax
+    mov     rax, [rbp + 24]
+    mov     [N_PLAN], rax
+
+    mov     qword [N_COUNT], 0
+    mov     qword [N_POS], 0
+    mov     qword [N_LINENO], 1
+    mov     qword [N_ANCHOR2], -1
+
+    ; Match ag_scan's rule: reject patterns containing newline.
+    test    r14, r14
+    jz      .line_loop
+    mov     rdi, r13
+    mov     rsi, r14
+    mov     edx, 10
+    call    ag_memchr
+    cmp     rax, r14
+    jb      .line_error
+
+.line_loop:
+    ; No synthetic empty line after a trailing newline.
+    mov     r15, [N_POS]
+    cmp     r15, r12
+    jae     .line_done
+
+    ; Find this line's newline (or the end of the buffer).
+    lea     rdi, [rbx + r15]
+    mov     rsi, r12
+    sub     rsi, r15
+    mov     edx, 10
+    call    ag_memchr
+    add     rax, r15
+    mov     [N_END], rax
+
+    ; Search only the current line.
+    lea     rdi, [rbx + r15]
+    mov     rsi, [N_END]
+    sub     rsi, r15
+    mov     rdx, r13
+    mov     rcx, r14
+
+    mov     rax, [N_PLAN]
+    test    rax, rax
+    jz      .line_legacy_dispatch
+
+    mov     rax, [rax + PLAN_SEARCH_FN]
+    lea     r8, [N_ANCHOR2]
+    call    rax
+    jmp     .line_search_result
+
+.line_legacy_dispatch:
+    test    dword [N_FLAGS], FLAG_SCALAR
+    jnz     .line_scalar
+    lea     r8, [N_ANCHOR2]
+    call    ag_find_sse2
+    jmp     .line_search_result
+
+.line_scalar:
+    call    ag_find_scalar
+
+.line_search_result:
+    cmp     rax, -1
+    sete    al
+    xor     al, 1
+    movzx   eax, al
+    mov     [N_MATCH], rax
+    test    rax, rax
+    jz      .line_callback
+
+    inc     qword [N_COUNT]
+
+.line_callback:
+    cmp     qword [N_CB], 0
+    je      .line_advance
+
+    mov     rdi, [N_CTX]
+    mov     rsi, [N_LINENO]
+    lea     rdx, [rbx + r15]
+    mov     rcx, [N_END]
+    sub     rcx, r15
+    mov     r8, [N_MATCH]
+    call    [N_CB]
+    test    eax, eax
+    jnz     .line_error
+
+.line_advance:
+    ; Move past this line and its newline, if one exists.
+    mov     rax, [N_END]
+    cmp     rax, r12
+    jae     .line_done
+    lea     rax, [rax + 1]
+    mov     [N_POS], rax
+    inc     qword [N_LINENO]
+    jmp     .line_loop
+
+.line_done:
+    mov     rax, [N_COUNT]
+    jmp     .line_out
+
+.line_error:
+    mov     rax, -1
+
+.line_out:
+    add     rsp, 88
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    pop     rbp
+    ret
+
 gnu_stack

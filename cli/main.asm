@@ -13,16 +13,17 @@ extern cli_write_all
 extern ag_strlen
 extern ag_memchr
 extern cli_traverse
+extern ag_cpu_detect
 
 ; ------------------------------------------------------------
 ; Stack frame
 ; ------------------------------------------------------------
 
 %define F_OPTS      0
-%define F_PATLEN    48
-%define F_SCRATCH   56
-%define F_CTX       104
-%define F_SIZE      160
+%define F_PATLEN    56
+%define F_SCRATCH   64
+%define F_CTX       112
+%define F_SIZE      256
 
 ; Callback context:
 ; +0  pattern pointer
@@ -30,6 +31,17 @@ extern cli_traverse
 ; +16 color enabled
 ; +24 filename pointer
 ; +32 filename length
+; +40 active immutable execution plan pointer
+; +48 detected CPU capability mask
+; +56 context ring-buffer pointer
+; +64 context ring capacity (line descriptors)
+; +72 context ring next-write index
+; +80 context ring populated count
+; +88 pending after-context lines
+; +96 last printed line number
+; +104 requested before-context count
+; +112 requested after-context count
+; +120 whether line numbers are enabled
 
 section .text
 
@@ -90,6 +102,36 @@ _start:
     mov     qword [rsp + F_CTX + 16], 0
     mov     qword [rsp + F_CTX + 24], 0
     mov     qword [rsp + F_CTX + 32], 0
+    mov     qword [rsp + F_CTX + 40], 0
+    mov     qword [rsp + F_CTX + 48], 0
+    mov     qword [rsp + F_CTX + 56], 0
+    mov     qword [rsp + F_CTX + 64], 0
+    mov     qword [rsp + F_CTX + 72], 0
+    mov     qword [rsp + F_CTX + 80], 0
+    mov     qword [rsp + F_CTX + 88], 0
+    mov     qword [rsp + F_CTX + 96], 0
+
+    mov     rax, [rsp + F_OPTS + 32]
+    mov     [rsp + F_CTX + 104], rax
+
+    mov     rax, [rsp + F_OPTS + 40]
+    mov     [rsp + F_CTX + 112], rax
+    mov     qword [rsp + F_CTX + 128], 0
+
+    mov     rax, [rsp + F_OPTS]
+    and     eax, 1
+    mov     [rsp + F_CTX + 120], rax
+
+    ; Detect CPU and OS-supported execution capabilities once.
+    lea     rdi, [rsp + F_CTX + 48]
+    call    ag_cpu_detect
+    test    eax, eax
+    jz      .cpu_ready
+
+    ; Defensive fallback: scalar-only capability mask.
+    mov     qword [rsp + F_CTX + 48], 1
+
+.cpu_ready:
 
     ; --------------------------------------------------------
     ; Color configuration.
@@ -245,6 +287,11 @@ help_text:
     db "Options:", 10
     db "  -n                     prefix matching lines with line numbers", 10
     db "  -c                     print matching line counts", 10
+    db "  -A NUM                 print NUM lines of trailing context", 10
+    db "  -B NUM                 print NUM lines of leading context", 10
+    db "  -C NUM                 print NUM lines of output context", 10
+    db "                         (before and after each match)", 10
+    db "                         incompatible with -c", 10
     db "      --scalar           use scalar search instead of SSE2", 10
     db "      --color=WHEN       color matches: auto, always, never", 10
     db "  -r, --recursive        recursively search directories", 10

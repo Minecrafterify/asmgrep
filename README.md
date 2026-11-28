@@ -50,17 +50,22 @@ Python/Java setup and packaging.
 asmgrep "ERROR" server.log        # matching lines
 asmgrep -n "ERROR" server.log     # with line numbers
 asmgrep -c "ERROR" server.log     # number of matching lines
+asmgrep -C 2 "ERROR" server.log   # two lines before and after each match
+asmgrep -A 3 "ERROR" server.log   # three lines after each match
+asmgrep -B 2 "ERROR" server.log   # two lines before each match
+asmgrep -r "ERROR" logs/          # recursively search a directory
 asmgrep -- "-flag" file.txt       # pattern that starts with '-'
 ```
 
-Options: `-n`, `-c` (overrides `-n`, as in grep), `--scalar` (reference
-engine), `-h/--help`, `-V/--version`. Short options may be combined (`-nc`)
-and may follow the operands. Exit status: 0 a line matched, 1 none matched,
-2 error.
+Options: `-n`, `-c`, `-A NUM`, `-B NUM`, `-C NUM`, `-r`, `-R`,
+`--scalar`, `--color=WHEN`, `-h/--help`, and `-V/--version`.
+Context options are incompatible with `-c`. Short options may be combined
+where supported. Exit status: 0 a line matched, 1 none matched, 2 error.
 
-asmgrep matches fixed strings in one file. It is not a drop-in grep: there is
-no regular-expression support, no multiple files, no stdin, and no
-`Binary file matches` handling; NUL and other bytes are printed as-is.
+asmgrep searches fixed strings, not regular expressions. It supports multiple
+file operands and recursive directory traversal, but does not support stdin
+or GNU grep's `Binary file matches` handling; NUL and other bytes are printed
+as-is.
 
 ## Search optimization
 
@@ -156,7 +161,7 @@ java -Djava.library.path=/usr/lib -cp asmgrep.jar:. Main
 ## Layout
 
 ```text
-core/        search engine, line processing, mmap and file access, C ABI (NASM)
+engine/      search engine, line processing, mmap and file access, C ABI (NASM)
 cli/         command-line front end (NASM)
 include/     asmgrep.h, asmgrep.hpp
 bindings/    python/ (ctypes), java/ (API + JNI adapter)

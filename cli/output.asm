@@ -176,28 +176,33 @@ cli_line_cb:
     test    r15, r15
     jz      .plain
 
+    ; Initialize the per-line anchor cache.
+    ; Keep it away from the line-number formatting buffer at [rsp].
+    mov     qword [rsp + 8], -1
+    mov     qword [rsp + 16], -1
+
     ; Search for occurrences of the pattern.
 .search:
     cmp     r12, r15
     jb      .tail
 
-    xor     r8d, r8d
+    mov     rdi, rbx
+    mov     rsi, r12
+    mov     rdx, r14
+    mov     rcx, r15
+    lea     r8, [rsp + 8]
 
-.compare:
-    cmp     r8, r15
-    jae     .found
+    ; Use the highlighter selected by this file's execution plan.
+    mov     rax, [r13 + 40]
+    mov     rax, [rax + PLAN_HIGHLIGHT_FN]
+    call    rax
 
-    mov     al, [rbx + r8]
-    cmp     al, [r14 + r8]
-    jne     .advance
+    cmp     rax, -1
+    je      .tail
 
-    inc     r8
-    jmp     .compare
-
-.advance:
-    inc     rbx
-    dec     r12
-    jmp     .search
+    ; Convert the returned offset into the matching pointer.
+    add     rbx, rax
+    sub     r12, rax
 
 .found:
     ; Save the matching position.
@@ -286,10 +291,297 @@ cli_line_cb:
     pop     rbx
     ret
 
+
+
+; ------------------------------------------------------------
+; Context output
+;
+; Context ring entries:
+;   +0 line pointer
+;   +8 line length
+;  +16 line number
+;
+; cli_context_emit(ctx, lineno, ptr, len, matched)
+; ------------------------------------------------------------
+
+cli_context_emit:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 64
+
+    mov     r13, rdi
+    mov     r12, rsi
+    mov     rbx, rdx
+    mov     r14, rcx
+    mov     r15, r8
+
+    ; Ignore lines already emitted by an overlapping range.
+    cmp     r12, [r13 + 96]
+    jbe     .emit_ok
+
+    ; Start a new group if there is a gap.
+    ; Group history survives file boundaries; line history does not.
+    mov     rax, [r13 + 96]
+    test    rax, rax
+    jz      .first_group
+
+    inc     rax
+    cmp     r12, rax
+    jbe     .emit_line
+    jmp     .group_separator
+
+.first_group:
+    cmp     qword [r13 + 128], 0
+    je      .emit_line
+
+.group_separator:
+    lea     rdi, [context_group_separator]
+    mov     esi, context_group_separator_len
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+.emit_line:
+    ; Match lines retain the existing formatter and highlighter.
+    test    r15, r15
+    jz      .emit_context
+
+    mov     rdi, r13
+    mov     rsi, r12
+    cmp     qword [r13 + 120], 0
+    jne     .emit_match_number
+    xor     esi, esi
+
+.emit_match_number:
+    mov     rdx, rbx
+    mov     rcx, r14
+    call    cli_line_cb
+    test    eax, eax
+    jnz     .emit_fail
+
+    jmp     .emit_record
+
+.emit_context:
+    ; Filename prefix uses '-' for context lines.
+    mov     rdi, [r13 + 24]
+    test    rdi, rdi
+    jz      .context_number
+
+    mov     rsi, [r13 + 32]
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+    lea     rdi, [context_separator]
+    mov     esi, 1
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+.context_number:
+    cmp     qword [r13 + 120], 0
+    je      .context_text
+
+    mov     rdi, r12
+    lea     rsi, [rsp]
+    call    ag_utoa
+
+    mov     byte [rsp + rax], '-'
+    lea     rdi, [rsp]
+    lea     rsi, [rax + 1]
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+.context_text:
+    mov     rdi, rbx
+    mov     rsi, r14
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+    lea     rdi, [newline]
+    mov     esi, 1
+    call    cli_put
+    test    rax, rax
+    js      .emit_fail
+
+.emit_record:
+    mov     [r13 + 96], r12
+    mov     qword [r13 + 128], 1
+
+.emit_ok:
+    xor     eax, eax
+    jmp     .emit_out
+
+.emit_fail:
+    mov     eax, 1
+
+.emit_out:
+    add     rsp, 64
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+
+; ------------------------------------------------------------
+; ag_scan_lines callback:
+; cli_context_line_cb(ctx, lineno, ptr, len, matched)
+; ------------------------------------------------------------
+
+global cli_context_line_cb:function hidden
+cli_context_line_cb:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 64
+
+    mov     r13, rdi
+    mov     [rsp], rsi
+    mov     [rsp + 8], rdx
+    mov     [rsp + 16], rcx
+    mov     [rsp + 24], r8
+
+    ; A matching line first flushes the saved before-context.
+    test    r8, r8
+    jz      .context_after_check
+
+    mov     rax, [r13 + 80]
+    mov     [rsp + 40], rax
+
+    mov     rax, [r13 + 72]
+    mov     rbx, [r13 + 64]
+    add     rax, rbx
+    sub     rax, [rsp + 40]
+    cmp     rax, rbx
+    jb      .oldest_ready
+    sub     rax, rbx
+
+.oldest_ready:
+    mov     [rsp + 32], rax
+
+.before_loop:
+    cmp     qword [rsp + 40], 0
+    je      .emit_match
+
+    mov     rax, [rsp + 32]
+    imul    rax, rax, 24
+    mov     rbx, [r13 + 56]
+    add     rbx, rax
+
+    mov     rdi, r13
+    mov     rsi, [rbx + 16]
+    mov     rdx, [rbx]
+    mov     rcx, [rbx + 8]
+    xor     r8d, r8d
+    call    cli_context_emit
+    test    eax, eax
+    jnz     .callback_fail
+
+    inc     qword [rsp + 32]
+    mov     rax, [r13 + 64]
+    cmp     [rsp + 32], rax
+    jb      .before_advance
+    mov     qword [rsp + 32], 0
+
+.before_advance:
+    dec     qword [rsp + 40]
+    jmp     .before_loop
+
+.emit_match:
+    mov     rdi, r13
+    mov     rsi, [rsp]
+    mov     rdx, [rsp + 8]
+    mov     rcx, [rsp + 16]
+    mov     r8, [rsp + 24]
+    call    cli_context_emit
+    test    eax, eax
+    jnz     .callback_fail
+
+    mov     rax, [r13 + 112]
+    mov     [r13 + 88], rax
+    jmp     .remember_line
+
+.context_after_check:
+    ; Emit a non-matching line if it is within -A.
+    cmp     qword [r13 + 88], 0
+    je      .remember_line
+
+    mov     rdi, r13
+    mov     rsi, [rsp]
+    mov     rdx, [rsp + 8]
+    mov     rcx, [rsp + 16]
+    xor     r8d, r8d
+    call    cli_context_emit
+    test    eax, eax
+    jnz     .callback_fail
+
+    dec     qword [r13 + 88]
+
+.remember_line:
+    ; Save this line in the before-context ring.
+    mov     rax, [r13 + 64]
+    test    rax, rax
+    jz      .callback_ok
+
+    mov     rbx, [r13 + 72]
+    imul    rdx, rbx, 24
+    mov     r12, [r13 + 56]
+    add     r12, rdx
+
+    mov     rax, [rsp + 8]
+    mov     [r12], rax
+    mov     rax, [rsp + 16]
+    mov     [r12 + 8], rax
+    mov     rax, [rsp]
+    mov     [r12 + 16], rax
+
+    inc     rbx
+    cmp     rbx, [r13 + 64]
+    jb      .store_head
+    xor     ebx, ebx
+
+.store_head:
+    mov     [r13 + 72], rbx
+
+    mov     rax, [r13 + 80]
+    cmp     rax, [r13 + 64]
+    jae     .callback_ok
+    inc     rax
+    mov     [r13 + 80], rax
+
+.callback_ok:
+    xor     eax, eax
+    jmp     .callback_out
+
+.callback_fail:
+    mov     eax, 1
+
+.callback_out:
+    add     rsp, 64
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+
 section .rodata
 
 newline: db 10
 filename_separator: db ':'
+context_separator: db '-'
+context_group_separator: db '-', '-', 10
+context_group_separator_len equ $ - context_group_separator
 color_red:   db 27, "[31m"
 color_red_len equ $ - color_red
 

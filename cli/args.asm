@@ -6,6 +6,9 @@
 ;     const char *pattern;
 ;     char **operands;
 ;     uint64_t operand_count;
+;     uint64_t before_context;
+;     uint64_t after_context;
+;     uint64_t context_enabled;
 ; };
 ;
 ; int cli_parse(int argc, char **argv, struct cli_opts *o)
@@ -86,6 +89,9 @@ cli_parse:
     mov     [r14 + 8], rax          ; pattern
     mov     [r14 + 16], rax         ; operands
     mov     [r14 + 24], rax         ; operand_count
+    mov     [r14 + 32], rax         ; before_context
+    mov     [r14 + 40], rax         ; after_context
+    mov     [r14 + 48], rax         ; context_enabled
 
     mov     ebx, 1                  ; argv index
     xor     r15d, r15d              ; options-ended flag
@@ -114,6 +120,12 @@ cli_parse:
     test    eax, eax
     jz      .next_arg
 
+    cmp     al, 'A'
+    je      .s_A
+    cmp     al, 'B'
+    je      .s_B
+    cmp     al, 'C'
+    je      .s_C
     cmp     al, 'n'
     je      .s_n
     cmp     al, 'c'
@@ -131,6 +143,100 @@ cli_parse:
     mov     byte [rdi], al
     mov     byte [rdi + 1], 0
     jmp     .bad_short
+
+.s_A:
+    mov     edx, 1                  ; after
+    jmp     .context_argument
+
+.s_B:
+    xor     edx, edx                ; before
+    jmp     .context_argument
+
+.s_C:
+    mov     edx, 2                  ; both
+    jmp     .context_argument
+
+.context_argument:
+    ; Context options consume the next argv element. Attached forms
+    ; such as -A3 are intentionally rejected for this first version.
+    cmp     byte [rsi + 1], 0
+    jne     .bad_context_attached
+
+    cmp     rbx, r12
+    jae     .bad_context_missing
+
+    mov     rdi, [r13 + rbx * 8]
+    inc     rbx
+
+    ; Parse a nonempty unsigned decimal integer, capped at INT32_MAX.
+    test    byte [rdi], 0xff
+    jz      .bad_context_number
+
+    xor     eax, eax                ; accumulated value
+    xor     ecx, ecx                ; digit count
+
+.context_digit:
+    movzx   r8d, byte [rdi]
+    test    r8b, r8b
+    jz      .context_parsed
+
+    sub     r8d, '0'
+    cmp     r8d, 9
+    ja      .bad_context_number
+
+    ; Reject overflow before value = value * 10 + digit.
+    cmp     eax, 214748364
+    ja      .bad_context_number
+    jne     .context_accumulate
+    cmp     r8d, 7
+    ja      .bad_context_number
+
+.context_accumulate:
+    imul    eax, eax, 10
+    add     eax, r8d
+    inc     ecx
+    inc     rdi
+    jmp     .context_digit
+
+.context_parsed:
+    test    ecx, ecx
+    jz      .bad_context_number
+
+    cmp     edx, 0
+    je      .context_before
+    cmp     edx, 1
+    je      .context_after
+
+    mov     [r14 + 32], rax
+    mov     [r14 + 40], rax
+    jmp     .context_mark
+
+.context_before:
+    mov     [r14 + 32], rax
+    jmp     .context_mark
+
+.context_after:
+    mov     [r14 + 40], rax
+
+.context_mark:
+    mov     qword [r14 + 48], 1
+    or      qword [r14], 512
+    jmp     .next_arg
+
+.bad_context_attached:
+    lea     rdi, [msg_context_attached]
+    call    usage_error
+    jmp     .out
+
+.bad_context_missing:
+    lea     rdi, [msg_context_missing]
+    call    usage_error
+    jmp     .out
+
+.bad_context_number:
+    lea     rdi, [msg_context_number]
+    call    usage_error
+    jmp     .out
 
 .s_n:
     or      qword [r14], 1
@@ -296,6 +402,12 @@ cli_parse:
     test    qword [r14], 8 | 16
     jnz     .ok
 
+    test    qword [r14], 2
+    jz      .context_count_ok
+    cmp     qword [r14 + 48], 0
+    jne     .bad_context_combination
+.context_count_ok:
+
     cmp     qword [r14 + 8], 0
     je      .no_pat
 
@@ -304,6 +416,11 @@ cli_parse:
 
 .ok:
     xor     eax, eax
+    jmp     .out
+
+.bad_context_combination:
+    lea     rdi, [msg_context_count]
+    call    usage_error
     jmp     .out
 
 .no_pat:
@@ -363,6 +480,10 @@ msg_unrec:   db "unrecognized option: ", 0
 msg_extra:   db "too many arguments", 10, 0
 msg_nopat:   db "missing pattern", 10, 0
 msg_nofile:  db "missing file operand", 10, 0
+msg_context_attached: db "-A, -B and -C require a separate numeric argument", 10, 0
+msg_context_missing:  db "missing numeric argument for context option", 10, 0
+msg_context_number:   db "context count must be an integer from 0 to 2147483647", 10, 0
+msg_context_count:    db "-c cannot be combined with context output", 10, 0
 
 opt_color_auto:   db "--color=auto", 0
 opt_color_always: db "--color=always", 0
