@@ -94,6 +94,81 @@ global cli_traverse:function hidden
 global cli_walk_dir:function hidden
 
 ; ============================================================
+; cli_context_ring_ensure(ctx, file_size)
+; Ensure capacity for min(CTX_BEFORE, file_size) descriptors.
+; Returns 0 on success, -1 on failure.
+; ============================================================
+
+cli_context_ring_ensure:
+    push    r12
+    push    r13
+    push    r14
+
+    mov     r12, rdi
+    mov     r14, [r12 + CTX_BEFORE]
+    cmp     r14, rsi
+    cmova   r14, rsi
+
+    test    r14, r14
+    jz      .ensure_ok
+
+    cmp     [r12 + CTX_RING_CAP], r14
+    jae     .ensure_ok
+
+    lea     rsi, [r14 + r14 * 2]
+    shl     rsi, 3
+    xor     edi, edi
+    mov     edx, PROT_READ | PROT_WRITE
+    mov     r10d, MAP_PRIVATE | MAP_ANONYMOUS
+    mov     r8, -1
+    xor     r9d, r9d
+    mov     eax, SYS_mmap
+    syscall
+
+    test    rax, rax
+    js      .ensure_failed
+
+    mov     r13, rax
+
+    mov     rdi, [r12 + CTX_RING]
+    test    rdi, rdi
+    jz      .ensure_publish
+
+    mov     rsi, [r12 + CTX_RING_CAP]
+    lea     rsi, [rsi + rsi * 2]
+    shl     rsi, 3
+    mov     eax, SYS_munmap
+    syscall
+
+    test    rax, rax
+    js      .ensure_discard_new
+
+.ensure_publish:
+    mov     [r12 + CTX_RING], r13
+    mov     [r12 + CTX_RING_CAP], r14
+    jmp     .ensure_ok
+
+.ensure_discard_new:
+    mov     rdi, r13
+    lea     rsi, [r14 + r14 * 2]
+    shl     rsi, 3
+    mov     eax, SYS_munmap
+    syscall
+
+.ensure_failed:
+    mov     eax, -1
+    jmp     .ensure_return
+
+.ensure_ok:
+    xor     eax, eax
+
+.ensure_return:
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
+
+; ============================================================
 ; cli_traverse(opts, ctx)
 ; ============================================================
 
@@ -133,34 +208,6 @@ cli_traverse:
     or      qword [rsp + T_FLAGS], FLAG_SCALAR
 
 .flags_ready:
-    ; Allocate B line descriptors for before-context.
-    ; Each descriptor is { pointer, length, line number }.
-    mov     rax, [r13 + CTX_BEFORE]
-    mov     [r13 + CTX_RING_CAP], rax
-    test    rax, rax
-    jz      .context_alloc_done
-
-    lea     rsi, [rax + rax * 2]
-    shl     rsi, 3                  ; B * 24 bytes
-    xor     edi, edi
-    mov     edx, PROT_READ | PROT_WRITE
-    mov     r10d, MAP_PRIVATE | MAP_ANONYMOUS
-    mov     r8, -1
-    xor     r9d, r9d
-    mov     eax, SYS_mmap
-    syscall
-
-    test    rax, rax
-    js      .context_alloc_failed
-
-    mov     [r13 + CTX_RING], rax
-    jmp     .context_alloc_done
-
-.context_alloc_failed:
-    mov     qword [rsp + T_STATUS], 2
-    jmp     .finished
-
-.context_alloc_done:
     cmp     r15, 1
     ja      .operand_loop
 
@@ -286,17 +333,33 @@ cli_traverse:
     jmp     .direct_scan_callback_ready
 
 .direct_scan_context:
+    mov     rdi, r13
+    mov     rsi, [rsp + 16 + T_MAP + 8]
+    call    cli_context_ring_ensure
+    test    rax, rax
+    js      .direct_context_alloc_failed
+
     ; Reset all per-file context state.
     mov     qword [r13 + CTX_RING_HEAD], 0
     mov     qword [r13 + CTX_RING_COUNT], 0
     mov     qword [r13 + CTX_PENDING_AFTER], 0
     mov     qword [r13 + CTX_LAST_PRINTED], 0
 
+    ; Reload scanner arguments after the helper call.
+    mov     rdi, [rsp + 16 + T_MAP]
+    mov     rsi, [rsp + 16 + T_MAP + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+
     lea     r8, [cli_context_line_cb]
     mov     r9, r13
     lea     rax, [rsp + 16 + T_SCRATCH]
     mov     [rsp + 8], rax
     call    ag_scan_lines
+    jmp     .direct_scan_done
+
+.direct_context_alloc_failed:
+    mov     rax, -1
     jmp     .direct_scan_done
 
 .direct_scan_count_only:
@@ -822,17 +885,33 @@ cli_walk_dir:
     jmp     .recursive_scan_callback_ready
 
 .recursive_scan_context:
+    mov     rdi, r13
+    mov     rsi, [rsp + 16 + W_MAP + 8]
+    call    cli_context_ring_ensure
+    test    rax, rax
+    js      .recursive_context_alloc_failed
+
     ; Reset all per-file context state.
     mov     qword [r13 + CTX_RING_HEAD], 0
     mov     qword [r13 + CTX_RING_COUNT], 0
     mov     qword [r13 + CTX_PENDING_AFTER], 0
     mov     qword [r13 + CTX_LAST_PRINTED], 0
 
+    ; Reload scanner arguments after the helper call.
+    mov     rdi, [rsp + 16 + W_MAP]
+    mov     rsi, [rsp + 16 + W_MAP + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+
     lea     r8, [cli_context_line_cb]
     mov     r9, r13
     lea     rax, [rsp + 16 + W_SCRATCH]
     mov     [rsp + 8], rax
     call    ag_scan_lines
+    jmp     .recursive_scan_done
+
+.recursive_context_alloc_failed:
+    mov     rax, -1
     jmp     .recursive_scan_done
 
 .recursive_scan_count_only:
