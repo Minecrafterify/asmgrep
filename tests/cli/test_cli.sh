@@ -50,6 +50,31 @@ expect_rc() {
     if [ "$rc" = "$want" ]; then note_pass; else note_fail "expected exit $want, got $rc: $*"; fi
 }
 
+
+# compare_context <file> <pattern> [context options...]
+compare_context() {
+    local file=$1 pat=$2
+    shift 2
+    local rc_want rc_got engine
+
+    grep -F -a "$@" -- "$pat" "$file" > "$TMP/want.out"
+    rc_want=$?
+
+    for engine in "" "--scalar"; do
+        # shellcheck disable=SC2086
+        "$BIN" $engine "$@" -- "$pat" "$file" > "$TMP/got.out"
+        rc_got=$?
+
+        if [ "$rc_want" = "$rc_got" ] &&
+           cmp -s "$TMP/want.out" "$TMP/got.out"; then
+            note_pass
+        else
+            note_fail "context pattern '$pat' options '$* $engine' on $(basename "$file")"
+            diff -u "$TMP/want.out" "$TMP/got.out" >&2 || true
+        fi
+    done
+}
+
 # --- fixed cases --------------------------------------------------------------
 : > "$TMP/empty"
 printf 'x' > "$TMP/onebyte"
@@ -167,6 +192,61 @@ fi
 # no descriptors or mappings survive: repeated runs must keep succeeding
 for _ in $(seq 1 200); do "$BIN" -c ERROR "$TMP/multi" >/dev/null || { note_fail "repeated run"; break; }; done
 note_pass
+
+
+# --- context output differential tests -----------------------------------------
+
+# Multiple matches, overlapping ranges, separated groups, and ordinary lines.
+printf 'zero\none\nMATCH-a\nthree\nMATCH-b\nfive\nsix\nMATCH-c\neight\nnine\n' \
+    > "$TMP/context"
+
+for opts in \
+    "-A 0" "-A 1" "-A 2" "-A 5" \
+    "-B 0" "-B 1" "-B 2" "-B 5" \
+    "-C 0" "-C 1" "-C 2" "-C 5" \
+    "-A 2 -B 1" "-B 1 -A 2" \
+    "-n -A 2" "-n -B 2" "-n -C 1"; do
+    # Intentional word splitting: options are separate CLI arguments.
+    # shellcheck disable=SC2086
+    compare_context "$TMP/context" MATCH $opts
+done
+
+# First/last-line matches, adjacent matches, blank lines, and no final newline.
+printf 'MATCH-first\nbefore\n\nMATCH-middle\nMATCH-adjacent\nafter\nplain\nMATCH-last' \
+    > "$TMP/context_edges"
+
+for opts in \
+    "-A 1" "-A 3" "-B 1" "-B 3" \
+    "-C 1" "-C 2" "-C 20" \
+    "-n -A 2" "-n -B 2" "-n -C 2"; do
+    # shellcheck disable=SC2086
+    compare_context "$TMP/context_edges" MATCH $opts
+done
+
+# Zero matches and a single match with context larger than the file.
+compare_context "$TMP/context" NOMATCH -C 3
+compare_context "$TMP/context_edges" MATCH -C 20
+
+
+# --- context ring wraparound differential tests -------------------------------
+
+# 220 lines force the before-context ring to wrap repeatedly.
+for i in $(seq 1 220); do
+    case "$i" in
+        40|44|100|101|180) printf 'line-%03d MATCH\n' "$i" ;;
+        *)                 printf 'line-%03d ordinary\n' "$i" ;;
+    esac
+done > "$TMP/context_ring"
+
+for opts in \
+    "-B 1" "-B 2" "-B 5" "-B 17" "-B 64" \
+    "-C 1" "-C 2" "-C 5" "-C 17" "-C 64" \
+    "-A 1" "-A 5" "-A 17" \
+    "-A 3 -B 7" "-B 7 -A 3" \
+    "-n -C 17"; do
+    # shellcheck disable=SC2086
+    compare_context "$TMP/context_ring" MATCH $opts
+done
 
 # --- colored output ------------------------------------------------------------
 
