@@ -1,5 +1,5 @@
 
-; Command-line parsing.
+; Command line parsing.
 ;
 ; struct cli_opts {
 ;     uint64_t flags;
@@ -9,6 +9,7 @@
 ;     uint64_t before_context;
 ;     uint64_t after_context;
 ;     uint64_t context_enabled;
+;     int64_t threads; (0=default, -1=auto, positive=count)
 ; };
 ;
 ; int cli_parse(int argc, char **argv, struct cli_opts *o)
@@ -92,6 +93,7 @@ cli_parse:
     mov     [r14 + 32], rax         ; before_context
     mov     [r14 + 40], rax         ; after_context
     mov     [r14 + 48], rax         ; context_enabled
+    mov     [r14 + 56], rax         ; threads
 
     mov     ebx, 1                  ; argv index
     xor     r15d, r15d              ; options-ended flag
@@ -126,6 +128,8 @@ cli_parse:
     je      .s_B
     cmp     al, 'C'
     je      .s_C
+    cmp     al, 'j'
+    je      .s_j
     cmp     al, 'n'
     je      .s_n
     cmp     al, 'c'
@@ -144,6 +148,15 @@ cli_parse:
     mov     byte [rdi + 1], 0
     jmp     .bad_short
 
+.s_j:
+    cmp     byte [rsi + 1], 0
+    jne     .bad_threads_attached
+    cmp     rbx, r12
+    jae     .bad_threads_missing
+    mov     rdi, [r13 + rbx * 8]
+    inc     rbx
+    jmp     .threads_argument
+
 .s_A:
     mov     edx, 1                  ; after
     jmp     .context_argument
@@ -155,6 +168,78 @@ cli_parse:
 .s_C:
     mov     edx, 2                  ; both
     jmp     .context_argument
+
+.threads_argument:
+    ; Reject duplicate thread options.
+    cmp     qword [r14 + 56], 0
+    jne     .bad_threads_number
+
+    ; Preserve the argument across calls (r8 is caller saved).
+    mov     [rsp + 8], rdi
+
+    lea     rsi, [opt_all]
+    call    streq
+    test    eax, eax
+    jnz     .threads_auto
+
+    mov     rdi, [rsp + 8]
+    lea     rsi, [opt_multi]
+    call    streq
+    test    eax, eax
+    jnz     .threads_auto
+
+    mov     rdi, [rsp + 8]
+
+    ; Parse a positive decimal worker count, capped at INT32_MAX.
+    xor     eax, eax
+    xor     ecx, ecx
+
+.threads_digit:
+    movzx   r8d, byte [rdi]
+    test    r8b, r8b
+    jz      .threads_parsed
+    sub     r8d, '0'
+    cmp     r8d, 9
+    ja      .bad_threads_number
+    cmp     eax, 214748364
+    ja      .bad_threads_number
+    jne     .threads_accumulate
+    cmp     r8d, 7
+    ja      .bad_threads_number
+
+.threads_accumulate:
+    imul    eax, eax, 10
+    add     eax, r8d
+    inc     ecx
+    inc     rdi
+    jmp     .threads_digit
+
+.threads_parsed:
+    test    ecx, ecx
+    jz      .bad_threads_number
+    test    eax, eax
+    jz      .bad_threads_number
+    mov     [r14 + 56], rax
+    jmp     .next_arg
+
+.threads_auto:
+    mov     qword [r14 + 56], -1
+    jmp     .next_arg
+
+.bad_threads_attached:
+    lea     rdi, [msg_threads_attached]
+    call    usage_error
+    jmp     .out
+
+.bad_threads_missing:
+    lea     rdi, [msg_threads_missing]
+    call    usage_error
+    jmp     .out
+
+.bad_threads_number:
+    lea     rdi, [msg_threads_number]
+    call    usage_error
+    jmp     .out
 
 .context_argument:
     ; Context options consume the next argv element. Attached forms
@@ -305,6 +390,12 @@ cli_parse:
     jnz     .l_scalar
 
     mov     rdi, r8
+    lea     rsi, [opt_threads]
+    call    streq
+    test    eax, eax
+    jnz     .l_threads
+
+    mov     rdi, r8
     lea     rsi, [opt_recursive]
     call    streq
     test    eax, eax
@@ -352,6 +443,13 @@ cli_parse:
 .l_scalar:
     or      qword [r14], 4
     jmp     .next_arg
+
+.l_threads:
+    cmp     rbx, r12
+    jae     .bad_threads_missing
+    mov     rdi, [r13 + rbx * 8]
+    inc     rbx
+    jmp     .threads_argument
 
 .l_recursive:
     or      qword [r14], 128
@@ -472,6 +570,9 @@ quote_nl_len equ $ - quote_nl
 opt_help:            db "--help", 0
 opt_version:         db "--version", 0
 opt_scalar:          db "--scalar", 0
+opt_threads:         db "--threads", 0
+opt_all:             db "all", 0
+opt_multi:           db "multi", 0
 opt_recursive:       db "--recursive", 0
 opt_recursive_follow: db "--dereference-recursive", 0
 
@@ -484,6 +585,9 @@ msg_context_attached: db "-A, -B and -C require a separate numeric argument", 10
 msg_context_missing:  db "missing numeric argument for context option", 10, 0
 msg_context_number:   db "context count must be an integer from 0 to 2147483647", 10, 0
 msg_context_count:    db "-c cannot be combined with context output", 10, 0
+msg_threads_attached: db "-j requires a separate argument", 10, 0
+msg_threads_missing:  db "missing argument for -j/--threads", 10, 0
+msg_threads_number:   db "threads must be a positive integer, all, or multi", 10, 0
 
 opt_color_auto:   db "--color=auto", 0
 opt_color_always: db "--color=always", 0

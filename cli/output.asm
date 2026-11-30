@@ -8,6 +8,8 @@ bits 64
 %define OUT_SIZE 65536
 
 extern ag_utoa
+extern ag_alloc
+extern ag_free
 
 section .bss
 align 16
@@ -103,6 +105,110 @@ cli_put:
     pop     rbx
     ret
 
+
+; long cli_put_ctx(ctx, data, len) -> 0 or -errno
+; A zero CTX_OUT_PTR selects the original sequential output sink.
+; Otherwise append to the context-owned buffer without writing stdout.
+global cli_put_ctx:function hidden
+cli_put_ctx:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 16
+
+    mov     r13, rdi                ; context
+    mov     rbx, rsi                ; source
+    mov     r12, rdx                ; length
+
+    mov     r15, [r13 + 144]        ; capacity also selects private mode
+    test    r15, r15
+    jz      .sequential
+
+    mov     r14, [r13 + 136]        ; output pointer
+    mov     rax, [r13 + 152]        ; bytes used
+    mov     rcx, rax
+    add     rcx, r12                ; required capacity
+    jc      .fail
+
+    cmp     rcx, r15
+    ja      .grow
+
+    ; A configured private sink may not have allocated its first buffer yet.
+    test    r14, r14
+    jnz     .append
+    mov     rdx, r15
+    jmp     .allocate
+
+.grow:
+    ; Grow by doubling with overflow protection.
+    mov     rdx, r15
+
+.grow_check:
+    cmp     rdx, rcx
+    jae     .allocate
+    shl     rdx, 1
+    jc      .fail
+    test    rdx, rdx
+    jz      .fail
+    jmp     .grow_check
+
+.allocate:
+    mov     rdi, rdx
+    mov     [rsp], rdx              ; new capacity
+    call    ag_alloc
+    test    rax, rax
+    jz      .fail
+
+    mov     [rsp + 8], rax          ; new pointer
+
+    ; Preserve existing bytes before releasing the old mapping.
+    mov     rdi, rax
+    mov     rsi, r14
+    mov     rcx, [r13 + 152]
+    rep movsb
+
+    mov     rdi, r14
+    mov     rsi, r15
+    test    rdi, rdi
+    jz      .publish
+    call    ag_free
+
+.publish:
+    mov     r14, [rsp + 8]
+    mov     r15, [rsp]
+    mov     [r13 + 136], r14
+    mov     [r13 + 144], r15
+
+.append:
+    mov     rax, [r13 + 152]
+    lea     rdi, [r14 + rax]
+    mov     rsi, rbx
+    mov     rcx, r12
+    rep movsb
+    add     [r13 + 152], r12
+    xor     eax, eax
+    jmp     .out
+
+.sequential:
+    mov     rdi, rbx
+    mov     rsi, r12
+    call    cli_put
+    jmp     .out
+
+.fail:
+    mov     rax, -12                ; -ENOMEM / capacity overflow
+
+.out:
+    add     rsp, 16
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
 ; Scan callback: prints "[lineno:]line\n".
 ; lineno 0 means no prefix.
 global cli_line_cb:function hidden
@@ -140,13 +246,19 @@ cli_line_cb:
     jz      .line_number
 
     mov     rsi, [r13 + 32]
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
     lea     rdi, [filename_separator]
     mov     esi, 1
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
@@ -163,7 +275,10 @@ cli_line_cb:
     mov     byte [rsp + rax], ':'
     lea     rdi, [rsp]
     lea     rsi, [rax + 1]
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
@@ -215,7 +330,10 @@ cli_line_cb:
     jz      .highlight
 
     mov     rdi, rax
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
@@ -223,21 +341,30 @@ cli_line_cb:
     ; Start red highlighting.
     lea     rdi, [color_red]
     mov     esi, color_red_len
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
     ; Print the matching text.
     mov     rdi, r14
     mov     rsi, r15
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
     ; Reset terminal color.
     lea     rdi, [color_reset]
     mov     esi, color_reset_len
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
@@ -256,7 +383,10 @@ cli_line_cb:
 
     mov     rdi, [rsp + 32]
     mov     rsi, rax
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
     jmp     .newline
@@ -265,14 +395,20 @@ cli_line_cb:
     ; Print the entire line without highlighting.
     mov     rdi, rbx
     mov     rsi, r12
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
 .newline:
     lea     rdi, [newline]
     mov     esi, 1
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .fail
 
@@ -340,7 +476,10 @@ cli_context_emit:
 .group_separator:
     lea     rdi, [context_group_separator]
     mov     esi, context_group_separator_len
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 
@@ -371,13 +510,19 @@ cli_context_emit:
     jz      .context_number
 
     mov     rsi, [r13 + 32]
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 
     lea     rdi, [context_separator]
     mov     esi, 1
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 
@@ -392,20 +537,29 @@ cli_context_emit:
     mov     byte [rsp + rax], '-'
     lea     rdi, [rsp]
     lea     rsi, [rax + 1]
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 
 .context_text:
     mov     rdi, rbx
     mov     rsi, r14
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 
     lea     rdi, [newline]
     mov     esi, 1
-    call    cli_put
+    mov     rdx, rsi
+    mov     rsi, rdi
+    mov     rdi, r13
+    call    cli_put_ctx
     test    rax, rax
     js      .emit_fail
 

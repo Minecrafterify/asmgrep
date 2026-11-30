@@ -20,10 +20,10 @@ extern ag_cpu_detect
 ; ------------------------------------------------------------
 
 %define F_OPTS      0
-%define F_PATLEN    56
-%define F_SCRATCH   64
-%define F_CTX       112
-%define F_SIZE      256
+%define F_PATLEN    64
+%define F_SCRATCH   72
+%define F_CTX       120
+%define F_SIZE      304
 
 ; Callback context:
 ; +0  pattern pointer
@@ -42,6 +42,10 @@ extern ag_cpu_detect
 ; +104 requested before-context count
 ; +112 requested after-context count
 ; +120 whether line numbers are enabled
+; +128 whether a context group has been emitted
+; +136 worker-private output buffer pointer
+; +144 worker-private output buffer capacity
+; +152 worker-private output buffer used bytes
 
 section .text
 
@@ -117,6 +121,9 @@ _start:
     mov     rax, [rsp + F_OPTS + 40]
     mov     [rsp + F_CTX + 112], rax
     mov     qword [rsp + F_CTX + 128], 0
+    mov     qword [rsp + F_CTX + 136], 0
+    mov     qword [rsp + F_CTX + 144], 0
+    mov     qword [rsp + F_CTX + 152], 0
 
     mov     rax, [rsp + F_OPTS]
     and     eax, 1
@@ -293,6 +300,9 @@ help_text:
     db "                         (before and after each match)", 10
     db "                         incompatible with -c", 10
     db "      --scalar           use scalar search instead of SSE2", 10
+    db "  -j NUM, --threads NUM  use NUM workers (1 means sequential)", 10
+    db "      --threads all      use all available CPUs", 10
+    db "      --threads multi    automatically select multiple CPUs", 10
     db "      --color=WHEN       color matches: auto, always, never", 10
     db "  -r, --recursive        recursively search directories", 10
     db "  -R, --dereference-recursive", 10

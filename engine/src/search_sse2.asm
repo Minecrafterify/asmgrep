@@ -7,7 +7,7 @@
 ; SSE2 scans for that anchor. Candidate matches are verified
 ; against the complete pattern.
 ;
-; Short patterns and small buffers retain the last-byte anchor.
+; Short patterns and small buffers retain the last byte anchor.
 
 %include "internal.inc"
 
@@ -33,7 +33,7 @@ export_fn ag_find_sse2
     cmp     rcx, rsi
     ja      .none
 
-    ; Dedicated one-byte SSE2 search.
+    ; Dedicated one byte SSE2 search.
     cmp     rcx, 1
     jne     .general
 
@@ -275,7 +275,7 @@ export_fn ag_find_sse2
       pshufd  xmm3, xmm3, 0
 
       ; Candidate starts are [0, hay_len - pat_len].
-      ; r8 is the exclusive candidate-start limit.
+      ; r8 is the exclusive candidate start limit.
       mov     r8, rsi
       sub     r8, rcx
       inc     r8
@@ -358,7 +358,7 @@ export_fn ag_find_sse2
       jmp     .block
 
   .tail:
-      ; Scalar candidate-start handling.
+      ; Scalar candidate start handling.
       cmp     rax, r8
       jae     .none
 
