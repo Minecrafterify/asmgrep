@@ -18,7 +18,7 @@
 ;   bit 8  BMI1
 ;   bit 9  BMI2
 ;
-; RBX is callee-saved under System V AMD64 and is preserved.
+; RBX is callee saved under System V AMD64 and is preserved.
 ; XGETBV is executed only after confirming OSXSAVE.
 
 %include "internal.inc"
@@ -92,7 +92,7 @@ export_fn ag_cpu_detect
     bts     r9, 2
 
 .check_leaf7:
-    ; CPUID leaf 7 is needed for AVX2, AVX-512 and BMI features.
+    ; CPUID leaf 7 is needed for AVX2, AVX 512 and BMI features.
     cmp     r10d, 7
     jb      .finish
 
@@ -112,7 +112,7 @@ export_fn ag_cpu_detect
     bts     r9, 9
 .no_bmi2:
 
-    ; AVX2 and AVX-512 require the safe AVX execution state.
+    ; AVX2 and AVX 512 require the safe AVX execution state.
     bt      r9, 2
     jnc     .finish
 
@@ -122,25 +122,25 @@ export_fn ag_cpu_detect
     bts     r9, 3
 .no_avx2:
 
-    ; AVX-512 additionally requires XCR0 bits 1,2,5,6,7.
+    ; AVX 512 additionally requires XCR0 bits 1,2,5,6,7.
     ; Mask 0xE6 represents XMM, YMM, opmask and ZMM state.
     mov     rax, r11
     and     eax, 0xE6
     cmp     eax, 0xE6
     jne     .finish
 
-    ; AVX-512F: EBX bit 16.
+    ; AVX 512F: EBX bit 16.
     test    ebx, 1 << 16
     jz      .finish
     bts     r9, 4
 
-    ; AVX-512BW: EBX bit 30.
+    ; AVX 512BW: EBX bit 30.
     test    ebx, 1 << 30
     jz      .no_avx512bw
     bts     r9, 5
 .no_avx512bw:
 
-    ; AVX-512VL: EBX bit 31.
+    ; AVX 512VL: EBX bit 31.
     test    ebx, 1 << 31
     jz      .finish
     bts     r9, 6

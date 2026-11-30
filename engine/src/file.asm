@@ -1,10 +1,10 @@
 ; File access.
 ;
 ; long ag_file_open(const char *path)
-;     Opens path read-only. Returns a descriptor or -errno.
+;     Opens path read only. Returns a descriptor or -errno.
 ; long ag_file_size(int fd)
-;     Returns the size of a regular file, or -errno. Non-regular files
-;     yield -EINVAL and directories -EISDIR; sizes that do not fit a signed 64-bit value yield -EFBIG.
+;     Returns the size of a regular file, or -errno. Non regular files
+;     yield -EINVAL and directories -EISDIR; sizes that do not fit a signed 64 bit value yield -EFBIG.
 
 %include "internal.inc"
 

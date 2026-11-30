@@ -1,9 +1,9 @@
-; Memory-mapped file access.
+; Memory mapped file access.
 ;
 ; struct ag_mapping { const uint8_t *addr; size_t len; };
 ;
 ; long ag_map_file(const char *path, struct ag_mapping *m)
-;     Maps path read-only. Returns 0 or -errno. Empty files produce
+;     Maps path read only. Returns 0 or -errno. Empty files produce
 ;     addr = NULL, len = 0 without creating a mapping.
 ; void ag_unmap(struct ag_mapping *m)
 ;     Releases a mapping created by ag_map_file. Safe on empty mappings.

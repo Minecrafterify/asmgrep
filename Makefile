@@ -29,7 +29,7 @@ endif
 ENGINE_SRC  := cpu_detect dispatch search_scalar search_sse2 lines mmap file utils
 ENGINE_OBJ  := $(addprefix $(OBJDIR)/engine/,$(addsuffix .o,$(ENGINE_SRC)))
 LIB_OBJ   := $(ENGINE_OBJ) $(OBJDIR)/engine/api.o
-CLI_OBJ := $(ENGINE_OBJ) $(OBJDIR)/cli/main.o $(OBJDIR)/cli/args.o $(OBJDIR)/cli/output.o $(OBJDIR)/cli/traverse.o
+CLI_OBJ := $(ENGINE_OBJ) $(OBJDIR)/cli/main.o $(OBJDIR)/cli/args.o $(OBJDIR)/cli/output.o $(OBJDIR)/cli/traverse.o $(OBJDIR)/cli/parallel.o
 
 CLI       := $(BUILD)/asmgrep
 LIBFILE   := $(BUILD)/libasmgrep.so.$(VERSION)

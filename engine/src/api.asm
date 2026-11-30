@@ -16,7 +16,7 @@
 ; A search runs the scan driver twice over the same bytes. The first pass
 ; counts matching lines and the bytes needed to hold them; the second fills
 ; one anonymous mapping that holds the header, an entry table and a
-; NUL-terminated text arena. The second pass is bounded by the capacity
+; NUL terminated text arena. The second pass is bounded by the capacity
 ; established in the first, so input that changes between passes cannot
 ; overflow the block. No global mutable state is used: independent searches
 ; may run concurrently.

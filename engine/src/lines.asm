@@ -12,7 +12,7 @@
 ;
 ; Visits every line of buf containing pat exactly once, in order, and
 ; returns the number of matching lines, or -1 on error. cb may be NULL
-; (count only). A non-zero return from cb aborts the scan with -1. Line
+; (count only). A non zero return from cb aborts the scan with -1. Line
 ; numbers (1-based) are supplied only when FLAG_LINENO is set; otherwise
 ; the callback receives 0. FLAG_SCALAR selects the scalar reference search.
 ; Patterns containing a newline are rejected. The final line need not end
@@ -217,7 +217,7 @@ export_fn ag_scan
     add     rax, r15                ; absolute match offset
     mov     r10, rax
 
-    ; Count-only scans do not need the matching line's start.
+    ; Count only scans do not need the matching line's start.
     cmp     qword [L_CB], 0
     je      .line_end
 
@@ -227,7 +227,7 @@ export_fn ag_scan
     sub     rsi, r15
     mov     edx, 10
     push    r10
-    push    r10                     ; keep stack 16-byte aligned
+    push    r10                     ; keep stack 16 byte aligned
     call    ag_memrchr
     pop     r10
     pop     r10
@@ -315,7 +315,7 @@ export_fn ag_scan
 ; Callback:
 ;   int cb(ctx, line_number, line_ptr, line_len, matched)
 ; The fifth argument (matched) is passed in r8.
-; Returns matching-line count, or -1 on callback/pattern error.
+; Returns matching line count, or -1 on callback/pattern error.
 ; ------------------------------------------------------------
 
 %define N_CB       rbp - 48

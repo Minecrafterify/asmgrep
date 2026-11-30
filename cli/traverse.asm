@@ -1,6 +1,6 @@
 
-; asmgrep command-line traversal.
-; x86-64 Linux NASM implementation.
+; asmgrep command line traversal.
+; x86_64 Linux NASM implementation.
 
 %include "internal.inc"
 
@@ -44,6 +44,9 @@ extern cli_write_all
 %define CTX_AFTER           112
 %define CTX_SHOW_LINENO     120
 %define CTX_GROUP_EMITTED   128
+%define CTX_OUT_PTR         136
+%define CTX_OUT_CAP         144
+%define CTX_OUT_USED        152
 
 ; Main traversal frame
 %define T_MAP               0
@@ -92,6 +95,8 @@ section .text
 
 global cli_traverse:function hidden
 global cli_walk_dir:function hidden
+global cli_context_ring_ensure:function hidden
+global cli_scan_mapped_file:function hidden
 
 ; ============================================================
 ; cli_context_ring_ensure(ctx, file_size)
@@ -167,6 +172,117 @@ cli_context_ring_ensure:
     pop     r13
     pop     r12
     ret
+
+
+; ============================================================
+; cli_scan_mapped_file(opts, ctx, mapping, plan_storage, flags)
+;
+; Scan one already mapped file.
+; Returns the scan result, or -1 if context-ring allocation fails.
+;
+; opts          rdi
+; ctx           rsi
+; mapping       rdx  (address at +0, length at +8)
+; plan_storage  rcx  (caller owned storage for immutable plan)
+; flags         r8   (FLAG_LINENO / FLAG_SCALAR)
+; ============================================================
+
+cli_scan_mapped_file:
+    push    rbx
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 16
+
+    mov     r12, rdi
+    mov     r13, rsi
+    mov     r14, rdx
+    mov     r15, rcx
+    mov     rbx, r8
+
+    ; Build this file's immutable execution plan.
+    mov     rdi, r15
+    mov     rsi, [r13 + CTX_CAPS]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    mov     r8, [r14 + 8]
+    mov     r9, rbx
+    call    ag_dispatch_plan
+
+    ; Publish the plan to callbacks for this scan.
+    mov     [r13 + CTX_PLAN], r15
+
+    ; Count only mode has no callback.
+    test    qword [r12 + OPT_FLAGS], 2
+    jnz     .scan_count_only
+
+    ; Context mode uses the line oriented scanner.
+    test    qword [r12 + OPT_FLAGS], 512
+    jnz     .scan_context
+
+    ; Ordinary line callback.
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    lea     r8, [cli_line_cb]
+    mov     r9, r13
+    mov     [rsp], rbx
+    mov     [rsp + 8], r15
+    call    ag_scan
+    jmp     .scan_return
+
+.scan_context:
+    mov     rdi, r13
+    mov     rsi, [r14 + 8]
+    call    cli_context_ring_ensure
+
+    test    rax, rax
+    js      .scan_failed
+
+    ; Reset per file context state.
+    mov     qword [r13 + CTX_RING_HEAD], 0
+    mov     qword [r13 + CTX_RING_COUNT], 0
+    mov     qword [r13 + CTX_PENDING_AFTER], 0
+    mov     qword [r13 + CTX_LAST_PRINTED], 0
+
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    lea     r8, [cli_context_line_cb]
+    mov     r9, r13
+    mov     [rsp], rbx
+    mov     [rsp + 8], r15
+    call    ag_scan_lines
+    jmp     .scan_return
+
+.scan_count_only:
+    mov     rdi, [r14]
+    mov     rsi, [r14 + 8]
+    mov     rdx, [r12 + OPT_PATTERN]
+    mov     rcx, [r13 + CTX_PATLEN]
+    xor     r8d, r8d
+    mov     r9, r13
+    mov     [rsp], rbx
+    mov     [rsp + 8], r15
+    call    ag_scan
+    jmp     .scan_return
+
+.scan_failed:
+    mov     rax, -1
+
+.scan_return:
+    add     rsp, 16
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    pop     rbx
+    ret
+
+; ============================================================
 
 ; ============================================================
 ; cli_traverse(opts, ctx)
@@ -283,97 +399,12 @@ cli_traverse:
     test    rax, rax
     js      .file_error
 
-    mov     rdi, [rsp + T_MAP]
-    mov     rsi, [rsp + T_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    test    qword [r12 + OPT_FLAGS], 2
-    jnz     .count_only
-
-    lea     r8, [cli_line_cb]
-    jmp     .scan
-
-.count_only:
-    xor     r8d, r8d
-
-.scan:
-    sub     rsp, 16
-
-    ; Preserve finalized scan flags in the outgoing stack area.
-    mov     rax, [rsp + 16 + T_FLAGS]
-    mov     [rsp], rax
-
-    ; Build this file's immutable execution plan.
-    lea     rdi, [rsp + 16 + T_SCRATCH]
-    mov     rsi, [r13 + CTX_CAPS]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-    mov     r8, [rsp + 16 + T_MAP + 8]
-    mov     r9d, [rsp]
-    call    ag_dispatch_plan
-
-    ; The callback and scanner use the same plan.
-    lea     rax, [rsp + 16 + T_SCRATCH]
-    mov     [r13 + CTX_PLAN], rax
-
-    ; Reload ag_scan arguments after the dispatcher call.
-    mov     rdi, [rsp + 16 + T_MAP]
-    mov     rsi, [rsp + 16 + T_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    test    qword [r12 + OPT_FLAGS], 2
-    jnz     .direct_scan_count_only
-
-    test    qword [r12 + OPT_FLAGS], 512
-    jnz     .direct_scan_context
-
-    lea     r8, [cli_line_cb]
-    jmp     .direct_scan_callback_ready
-
-.direct_scan_context:
-    mov     rdi, r13
-    mov     rsi, [rsp + 16 + T_MAP + 8]
-    call    cli_context_ring_ensure
-    test    rax, rax
-    js      .direct_context_alloc_failed
-
-    ; Reset all per-file context state.
-    mov     qword [r13 + CTX_RING_HEAD], 0
-    mov     qword [r13 + CTX_RING_COUNT], 0
-    mov     qword [r13 + CTX_PENDING_AFTER], 0
-    mov     qword [r13 + CTX_LAST_PRINTED], 0
-
-    ; Reload scanner arguments after the helper call.
-    mov     rdi, [rsp + 16 + T_MAP]
-    mov     rsi, [rsp + 16 + T_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    lea     r8, [cli_context_line_cb]
-    mov     r9, r13
-    lea     rax, [rsp + 16 + T_SCRATCH]
-    mov     [rsp + 8], rax
-    call    ag_scan_lines
-    jmp     .direct_scan_done
-
-.direct_context_alloc_failed:
-    mov     rax, -1
-    jmp     .direct_scan_done
-
-.direct_scan_count_only:
-    xor     r8d, r8d
-
-.direct_scan_callback_ready:
-    mov     r9, r13
-    lea     rax, [rsp + 16 + T_SCRATCH]
-    mov     [rsp + 8], rax
-    call    ag_scan
-
-.direct_scan_done:
-
-    add     rsp, 16
+    mov     rdi, r12
+    mov     rsi, r13
+    lea     rdx, [rsp + T_MAP]
+    lea     rcx, [rsp + T_SCRATCH]
+    mov     r8, [rsp + T_FLAGS]
+    call    cli_scan_mapped_file
 
     mov     [rsp + T_COUNT], rax
 
@@ -478,7 +509,7 @@ cli_traverse:
     jmp     .operand_loop
 
 .finished:
-    ; Release the per-traversal before-context ring.
+    ; Release the per traversal before context ring.
     mov     rdi, [r13 + CTX_RING]
     test    rdi, rdi
     jz      .flush_output
@@ -819,112 +850,29 @@ cli_walk_dir:
     call    ag_strlen
     mov     [r13 + CTX_FILENAMELEN], rax
 
-    ; ag_scan arguments.
-    mov     rdi, [rsp + W_MAP]
-    mov     rsi, [rsp + W_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    test    qword [r12 + OPT_FLAGS], 2
-    jnz     .file_count_mode
-
-    lea     r8, [cli_line_cb]
-    jmp     .file_scan
-
-.file_count_mode:
+    ; Build the same scan flags as the explicit file path.
     xor     r8d, r8d
 
-.file_scan:
-    mov     r9, r13
-
-    sub     rsp, 16
-    mov     qword [rsp], 0
-
-    ; -n, unless -c.
     test    qword [r12 + OPT_FLAGS], 2
-    jnz     .file_scan_flags
+    jnz     .walker_scan_flags_ready
 
     test    qword [r12 + OPT_FLAGS], 1
-    jz      .file_scan_flags
+    jz      .walker_scan_flags_ready
 
-    mov     qword [rsp], FLAG_LINENO
+    or      r8d, FLAG_LINENO
 
-.file_scan_flags:
+.walker_scan_flags_ready:
     test    qword [r12 + OPT_FLAGS], 4
-    jz      .file_scan_call
+    jz      .walker_scan_call
 
-    or      qword [rsp], FLAG_SCALAR
+    or      r8d, FLAG_SCALAR
 
-.file_scan_call:
-    ; Build this file's immutable execution plan.
-    lea     rdi, [rsp + 16 + W_SCRATCH]
-    mov     rsi, [r13 + CTX_CAPS]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-    mov     r8, [rsp + 16 + W_MAP + 8]
-    mov     r9d, [rsp]
-    call    ag_dispatch_plan
-
-    ; Publish the same plan to the line callback.
-    lea     rax, [rsp + 16 + W_SCRATCH]
-    mov     [r13 + CTX_PLAN], rax
-
-    ; Reload ag_scan arguments after the dispatcher call.
-    mov     rdi, [rsp + 16 + W_MAP]
-    mov     rsi, [rsp + 16 + W_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    test    qword [r12 + OPT_FLAGS], 2
-    jnz     .recursive_scan_count_only
-
-    test    qword [r12 + OPT_FLAGS], 512
-    jnz     .recursive_scan_context
-
-    lea     r8, [cli_line_cb]
-    jmp     .recursive_scan_callback_ready
-
-.recursive_scan_context:
-    mov     rdi, r13
-    mov     rsi, [rsp + 16 + W_MAP + 8]
-    call    cli_context_ring_ensure
-    test    rax, rax
-    js      .recursive_context_alloc_failed
-
-    ; Reset all per-file context state.
-    mov     qword [r13 + CTX_RING_HEAD], 0
-    mov     qword [r13 + CTX_RING_COUNT], 0
-    mov     qword [r13 + CTX_PENDING_AFTER], 0
-    mov     qword [r13 + CTX_LAST_PRINTED], 0
-
-    ; Reload scanner arguments after the helper call.
-    mov     rdi, [rsp + 16 + W_MAP]
-    mov     rsi, [rsp + 16 + W_MAP + 8]
-    mov     rdx, [r12 + OPT_PATTERN]
-    mov     rcx, [r13 + CTX_PATLEN]
-
-    lea     r8, [cli_context_line_cb]
-    mov     r9, r13
-    lea     rax, [rsp + 16 + W_SCRATCH]
-    mov     [rsp + 8], rax
-    call    ag_scan_lines
-    jmp     .recursive_scan_done
-
-.recursive_context_alloc_failed:
-    mov     rax, -1
-    jmp     .recursive_scan_done
-
-.recursive_scan_count_only:
-    xor     r8d, r8d
-
-.recursive_scan_callback_ready:
-    mov     r9, r13
-    lea     rax, [rsp + 16 + W_SCRATCH]
-    mov     [rsp + 8], rax
-    call    ag_scan
-
-.recursive_scan_done:
-    add     rsp, 16
+.walker_scan_call:
+    mov     rdi, r12
+    mov     rsi, r13
+    lea     rdx, [rsp + W_MAP]
+    lea     rcx, [rsp + W_SCRATCH]
+    call    cli_scan_mapped_file
 
     mov     [rsp + W_COUNT], rax
 
